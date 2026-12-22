@@ -262,7 +262,7 @@ pub struct PlayerState {
     name: String,
     steam_id: u64,
     user_id: UserId,
-    entity_id: EntityId,
+    entity_id: Option<EntityId>,
 
     /// The scoreboard for the entire match
     scoreboard: Scoreboard,
@@ -434,13 +434,13 @@ impl Players {
     pub fn get_by_entity_id(&self, entity_id: EntityId) -> Option<&PlayerState> {
         self.players
             .values()
-            .find(|player| player.entity_id == entity_id)
+            .find(|player| player.entity_id == Some(entity_id))
     }
 
     pub fn get_by_entity_id_mut(&mut self, entity_id: EntityId) -> Option<&mut PlayerState> {
         self.players
             .values_mut()
-            .find(|player| player.entity_id == entity_id)
+            .find(|player| player.entity_id == Some(entity_id))
     }
 
     pub fn snapshot(&self, user_id: UserId) -> Option<HighlightPlayerSnapshot> {
@@ -510,6 +510,14 @@ impl Players {
         let user_id = user_info.player_info.user_id;
         let entity_id = user_info.entity_id;
 
+        // A slot can be reused without a disconnect event in the demo.
+        if let Some(previous_player) = self
+            .get_by_entity_id_mut(entity_id)
+            .filter(|player| player.user_id != user_id)
+        {
+            previous_player.entity_id = None;
+        }
+
         if let Some(player) = self.players.get_mut(&user_id) {
             // Not sure if these can ever change during a game.
             // I put logging in here to find cases where this happens,
@@ -527,12 +535,12 @@ impl Players {
                 self.aliases.insert(user_id, player.user_id);
                 player.user_id = user_id;
             }
-            if player.entity_id != entity_id {
+            if player.entity_id != Some(entity_id) {
                 trace!(
                     "{user_id:?}: entity_id changed from {:?} to {entity_id:?}",
                     player.entity_id
                 );
-                player.entity_id = entity_id;
+                player.entity_id = Some(entity_id);
             }
             if player.steam_id != steam_id {
                 trace!(
@@ -553,7 +561,7 @@ impl Players {
             }
 
             player.user_id = user_id;
-            player.entity_id = entity_id;
+            player.entity_id = Some(entity_id);
             player.life_state = PlayerLifeState::Death;
 
             self.players.insert(user_id, player);
@@ -574,7 +582,7 @@ impl Players {
                     name,
                     steam_id,
                     user_id,
-                    entity_id,
+                    entity_id: Some(entity_id),
                     life_state: PlayerLifeState::Death,
                     ..Default::default()
                 },
