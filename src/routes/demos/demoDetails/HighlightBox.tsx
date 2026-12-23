@@ -344,7 +344,7 @@ function PlayerDisconnectedHighlightBox(
   }
   return (
     <div className={classes.highlightLeft}>
-      {highlight.player.name} left the game ({reason})
+      {highlight.player.name} left the game{reason && ` (${reason})`}
     </div>
   );
 }

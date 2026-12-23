@@ -475,6 +475,7 @@ impl Players {
     pub fn player_leave(&mut self, teams_switched: bool, user_id: UserId, tick: DemoTick) {
         if let Some(player) = self.get_mut(user_id) {
             player.handle_life_end(teams_switched, tick);
+            player.entity_id = None;
         }
     }
 
@@ -597,6 +598,8 @@ pub struct GameDetailsAnalyser {
     interval_per_tick: f32,
     is_stv: bool,
     players: Players,
+    roster_user_ids: HashMap<EntityId, UserId>,
+    disconnect_highlights: HashMap<UserId, usize>,
     class_names: Vec<ServerClassName>,
     mediguns: HashMap<u32, EntityId>,
     red_team_entity_id: EntityId,
@@ -868,9 +871,10 @@ impl GameDetailsAnalyser {
         for prop in entity.props(parser_state) {
             if let Some((table_name, prop_name)) = prop.identifier.names() {
                 if let Ok(entity_id) = u32::from_str(prop_name.as_str()) {
-                    if let Some(player) =
-                        self.players.get_by_entity_id_mut(EntityId::from(entity_id))
-                    {
+                    let entity_id = EntityId::from(entity_id);
+                    if table_name.as_str() == "m_iUserID" {
+                        self.handle_roster_user_id(entity_id, &prop.value);
+                    } else if let Some(player) = self.players.get_by_entity_id_mut(entity_id) {
                         match table_name.as_str() {
                             "m_iTeam" => {
                                 let new_team =
@@ -904,6 +908,25 @@ impl GameDetailsAnalyser {
                     }
                 }
             }
+        }
+    }
+
+    fn handle_roster_user_id(&mut self, entity_id: EntityId, value: &SendPropValue) {
+        let SendPropValue::Integer(user_id) = *value else {
+            return;
+        };
+        let Ok(user_id) = u16::try_from(user_id) else {
+            return;
+        };
+
+        // The player resource clears the slot's user ID when its occupant leaves.
+        let previous_user_id = if user_id == 0 {
+            self.roster_user_ids.remove(&entity_id)
+        } else {
+            self.roster_user_ids.insert(entity_id, user_id.into())
+        };
+        if let Some(previous_user_id) = previous_user_id.filter(|&id| id != user_id) {
+            self.record_player_disconnect(previous_user_id, None);
         }
     }
 
@@ -1148,7 +1171,10 @@ impl GameDetailsAnalyser {
         if let Ok(Some(user_info)) =
             tf_demo_parser::demo::data::UserInfo::parse_from_string_table(index, text, data)
         {
-            self.players.insert_or_update_player(user_info);
+            let user_id = user_info.player_info.user_id;
+            if !self.disconnect_highlights.contains_key(&user_id) {
+                self.players.insert_or_update_player(user_info);
+            }
         }
     }
 
@@ -1464,11 +1490,31 @@ impl GameDetailsAnalyser {
     }
 
     fn handle_player_disconnect_event(&mut self, event: &PlayerDisconnectEvent) {
-        let user_id = UserId::from(event.user_id);
+        self.record_player_disconnect(event.user_id.into(), Some(event.reason.to_string()));
+    }
 
+    fn record_player_disconnect(&mut self, user_id: UserId, reason: Option<String>) {
+        if let Some(&index) = self.disconnect_highlights.get(&user_id) {
+            if let (Some(reason), Highlight::PlayerDisconnected { reason: saved, .. }) =
+                (reason, &mut self.highlights[index].event)
+            {
+                *saved = reason;
+            }
+            return;
+        }
+
+        let player = self
+            .players
+            .snapshot(user_id)
+            .unwrap_or_else(|| HighlightPlayerSnapshot {
+                user_id,
+                ..Default::default()
+            });
+        self.disconnect_highlights
+            .insert(user_id, self.highlights.len());
         self.add_highlight(Highlight::PlayerDisconnected {
-            player: self.players.snapshot_or_fallback(user_id),
-            reason: event.reason.to_string(),
+            player,
+            reason: reason.unwrap_or_default(),
         });
 
         self.players
